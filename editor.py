@@ -19,7 +19,6 @@ import game_inject as gi
 import asset_extract as ae
 import workspace_ui as ui
 
-EXAMPLE=ROOT/'Projects/Statham/Statham.jsnf'
 JASON_TEMPLATE=ROOT/'base/template_jason.jsnf'
 LUCIA_TEMPLATE=ROOT/'base/lucia/template.lsnf'
 
@@ -508,6 +507,7 @@ class Editor:
 
         ttk.Separator(rig).pack(fill='x',pady=(10,0))
         self.label(rig,'Eye Color (Iris)')
+        ttk.Label(rig,text='Preview is approximate. Jason: native HSV preset. Lucia: iris diffuse RGB.',style='Muted.TLabel',wraplength=266).pack(fill='x')
         epgrid=ttk.Frame(rig);epgrid.pack(fill='x',pady=2)
         self.eye_preset_buttons={}
         for idx,(pname,prgb) in enumerate(EYE_PRESETS):
@@ -901,7 +901,7 @@ class Editor:
     def update_eye_texture(self):
         if self.eye_base_rgba is None or not hasattr(self,'eye'):return
         ec=self.project.cfg.get('eye_color')
-        rgba=recolor_eye_texture(self.eye_base_rgba,ec)
+        rgba=recolor_eye_texture(self.eye_base_rgba,ec,self.project.character)
         rgb=np.ascontiguousarray(rgba[:,:,:3],np.uint8)
         self.eye.color=rgb
         self.eye.color_preview=rgb
@@ -2241,7 +2241,7 @@ class Editor:
     def inject_game(self):
         if not self.material_ready(self.inject_game):return
         prof=gi.CHARACTER_PROFILES.get(self.project.character,gi.CHARACTER_PROFILES['jason'])
-        win=tk.Toplevel(self.root);win.title(f'Inject {prof["label"]} into GTA VI (packs.rpf + .ttpf)')
+        win=tk.Toplevel(self.root);win.title(f'Inject {prof["label"]} into GTA VI')
         win.transient(self.root);win.configure(background=ui.PANEL);win.resizable(False,False)
         frm=ttk.Frame(win,padding=14);frm.pack(fill='both',expand=True)
 
@@ -2257,10 +2257,15 @@ class Editor:
 
         v_mesh=tk.BooleanVar(value=True)
         v_htex=tk.BooleanVar(value=True)
-        v_etex=tk.BooleanVar(value=True)
+        eye_supported=self.project.character in gi.EYE_SUPPORTED
+        v_etex=tk.BooleanVar(value=eye_supported)
         ttk.Checkbutton(frm,text=f'Inject {prof["label"]} {prof["mesh_desc"]}',variable=v_mesh).pack(anchor='w',pady=2)
         ttk.Checkbutton(frm,text=f'Inject Head Base Color & Normal ({prof["head_tex_desc"]})',variable=v_htex).pack(anchor='w',pady=2)
-        ttk.Checkbutton(frm,text=f'Inject Eye Color + Iris Mask ({prof["eye_tex_desc"]})',variable=v_etex).pack(anchor='w',pady=2)
+        ttk.Checkbutton(frm,text=f'Inject Eye Color ({prof["eye_tex_desc"]})',variable=v_etex,
+                        state='normal' if eye_supported else 'disabled').pack(anchor='w',pady=2)
+        eye_note=('Jason preset 116. Default restores stock. Old Jason iris texture edits are restored from verified backups if needed. Other NPCs sharing the preset may be affected.'
+                  if self.project.character=='jason' else 'Lucia iris-only diffuse editing. Alpha and outside-iris blocks preserved. Default restores original texture. Preview is approximate.')
+        ttk.Label(frm,text=eye_note,style='Muted.TLabel',wraplength=460).pack(anchor='w',padx=(22,0),pady=(0,2))
 
         bak_lbl=tk.StringVar(value='')
         ttk.Label(frm,textvariable=bak_lbl,foreground=ui.ACCENT,wraplength=460).pack(anchor='w',pady=(8,6))
@@ -2270,6 +2275,13 @@ class Editor:
         btns=ttk.Frame(frm);btns.pack(fill='x')
         restore_btn=ttk.Button(btns,text='Restore Original Backup',style='Small.TButton')
         restore_btn.pack(side='left')
+        def restore_iris_only():
+            if not messagebox.askyesno('Restore Iris Only',f'Restore {prof["label"]}’s stock eye color without touching meshes or head textures?',parent=win):return
+            try:
+                gi.restore_eye_color(g_var.get().strip(),self.project.character)
+                messagebox.showinfo('Restored',f'{prof["label"]} stock eye color restored. Other game files unchanged.',parent=win)
+            except Exception as exc:messagebox.showerror('Restore failed',str(exc),parent=win)
+        if eye_supported:ttk.Button(btns,text='Restore Iris Only',command=restore_iris_only,style='Small.TButton').pack(side='left',padx=4)
         ttk.Button(btns,text='Cancel',command=win.destroy,style='Small.TButton').pack(side='right',padx=(6,0))
         go_btn=ttk.Button(btns,text='Inject Now',style='Accent.TButton')
         go_btn.pack(side='right')
@@ -2286,7 +2298,7 @@ class Editor:
 
         def do_restore():
             gd=g_var.get().strip()
-            if not messagebox.askyesno('Restore Backup',f'Restore original packs.rpf and .ttpf slices in:\n{gd}?',parent=win):return
+            if not messagebox.askyesno('Restore Backup',f'Restore all original backed-up game slices (including eye presets) in:\n{gd}?',parent=win):return
             try:
                 n=gi.restore_backup(gd)
                 self.note(f'Restored {n} original game slices from backup.')
@@ -2330,7 +2342,7 @@ class Editor:
             if not gd:return
         if not gi.has_backup(gd):
             messagebox.showinfo('No Backup',f'No Jasonifier_Backup found in:\n{gd}',parent=self.root);return
-        if not messagebox.askyesno('Restore Backup',f'Restore original packs.rpf and .ttpf slices in:\n{gd}?',parent=self.root):return
+        if not messagebox.askyesno('Restore Backup',f'Restore all original backed-up game slices (including eye presets) in:\n{gd}?',parent=self.root):return
         n=gi.restore_backup(gd)
         self.note(f'Restored {n} original game slices in {gd}.')
         messagebox.showinfo('Restored',f'Successfully restored {n} original slices in {gd}.',parent=self.root)
@@ -2876,10 +2888,11 @@ class Editor:
         if not self.drag or i:return
         face,bary,q,s,fx,fy=self.buffers[0];depth=self.depths[0]
         x=e.x*fx;y=e.y*fy;radius=self.radius.get()*fx
+        now_cv=np.array([float(e.x),float(e.y)])
         now=np.array([x,y])
         if self.grab_data is not None:
-            start,initial,influence,mirror,matrix,act=self.grab_data
-            delta=np.r_[now-start,0.]@matrix
+            start_cv,initial,influence,mirror,matrix_cv,act=self.grab_data
+            delta=np.r_[now_cv-start_cv,0.]@matrix_cv
             shift_act=delta*influence[act,None]+(delta*[-1,1,1])*mirror[act,None]
             w_xf=(self.project.protect*self.project.mask)[act]
             eff_s=np.maximum((self.project.sculpt_guard*self.project.mask)[act],0.02)
@@ -2889,11 +2902,12 @@ class Editor:
             self.project.fit=self.project.positions();self.live_shade=True;self.cursor_ring(e,i);self.schedule();return
         if self.last_dab is None:distance=np.linalg.norm(q[:,:2]-now,axis=1)
         else:
-            seg=now-self.last_dab;length=np.linalg.norm(seg)
+            prev=self.last_dab*np.array([fx,fy])
+            seg=now-prev;length=np.linalg.norm(seg)
             if length<max(1,radius*.08):return
-            along=np.clip(((q[:,:2]-self.last_dab)@seg)/(length*length),0,1)
-            distance=np.linalg.norm(q[:,:2]-self.last_dab-along[:,None]*seg,axis=1)
-        self.last_dab=now;on=distance<radius
+            along=np.clip(((q[:,:2]-prev)@seg)/(length*length),0,1)
+            distance=np.linalg.norm(q[:,:2]-prev-along[:,None]*seg,axis=1)
+        self.last_dab=now_cv;on=distance<radius
         pix=np.rint(q[:,:2]).astype(int);xx=pix[:,0].clip(0,face.shape[1]-1);yy=pix[:,1].clip(0,face.shape[0]-1)
         vis=face[yy,xx]
         if self.xray.get():
@@ -2918,7 +2932,7 @@ class Editor:
             scale=min(w,h)*.90*zoom/max(bounds[1]-bounds[0])
             view=Rotation.from_euler('yx',self.angles,degrees=True).as_matrix()
             spec=p.cfg['source_psr'];obj=Rotation.from_euler('xyz',spec['rotation'],degrees=True).as_matrix()
-            matrix=np.diag([1,-1,0])@view@obj@np.diag(1/np.array(spec['scale']))/scale
+            matrix=np.diag([fx,-fy,0.])@view@obj@np.diag(1/np.array(spec['scale']))/scale
             def weld_influence(indices):
                 a=np.zeros(len(p.representative),F32);np.maximum.at(a,p.weld[indices],alpha)
                 return a[p.weld]*p.sculpt_guard*p.mask
@@ -2927,7 +2941,7 @@ class Editor:
                 mirror=weld_influence(self.tree.query(s.p[ids]*[-1,1,1])[1])
                 total=np.maximum(1.,influence+mirror);influence/=total;mirror/=total
             act=np.flatnonzero((influence>0)|(mirror>0))
-            self.grab_data=(now,p.sculpt.copy(),influence,mirror,matrix,act);return
+            self.grab_data=(now_cv,p.sculpt.copy(),influence,mirror,matrix,act);return
         if self.symmetric.get():
             mir=self.tree.query(s.p[ids]*[-1,1,1])[1];ids=np.r_[ids,mir];alpha=np.r_[alpha,alpha]
         mask=p.mask if self.tool.get()=='Geometry brush' else (self._stroke_mask if self._stroke_mask is not None else p.paint)
@@ -3251,7 +3265,7 @@ def main():
     if len(sys.argv)>1:
         candidates.append(Path(sys.argv[1]))
     candidates.extend(Path(p) for p in recent if Path(p).is_file())
-    for fb in (EXAMPLE,JASON_TEMPLATE,LUCIA_TEMPLATE):
+    for fb in (JASON_TEMPLATE,LUCIA_TEMPLATE):
         if fb.is_file():
             candidates.append(fb)
     editor=None;last_exc=None

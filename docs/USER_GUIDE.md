@@ -9,7 +9,7 @@ Jasonifier is a unified 3D head-wrapping, facial sculpting, material compositing
 Jasonifier **does not ship any GTA VI meshes or textures**.
 
 1. Double-click **`Jasonifier.cmd`**.
-   - On first run, it automatically creates a local `.venv` using Python 3.10+ (64-bit) and installs `numpy`, `scipy`, `pillow`, and `deflate`.
+   - On first run, it automatically creates a local `.venv` using Python 3.10+ (64-bit) and installs `numpy`, `scipy`, `pillow`, `deflate`, and `zopfli`.
    - If Python is not installed, `Jasonifier.cmd` attempts to install Python 3.12 via `winget` automatically.
 2. When the **GTA VI Base Asset Setup** window appears:
    - Click **Browse…** and select your GTA VI **`Game`** folder (the folder containing `packs.rpf`).
@@ -84,7 +84,10 @@ Click **Face Nodes (`N`)** for direct, non-destructive anatomical shaping on the
 ### Eyes
 - **Eye Alignment**: Auto-tracks the eyelid rim and inner/outer corners by default; you can also fine-tune manually via the Eye gizmo/sliders.
 - **Eye Color**: Enable Eye Color and choose a preset (`Blue`, `Ice Blue`, `Green`, `Hazel`, `Amber`, `Brown`, `Dark`, `Grey`) or custom RGB color, plus **Saturation** and **Brightness**.
-  - On injection, Jasonifier updates both the `eye_diffuse` texture (`BC7`) and GTA VI's procedural iris pigment mask (`peds_loose.ttpf`) so brown/dark eyes have zero residual blue tint.
+  - **Jason:** edits the primary HSV color ramp of authored preset 116 in `data.rpf`; original secondary ramp and textures are preserved. NPCs sharing the preset may also be affected.
+  - **Lucia:** edits her individual BC7 diffuse iris region, preserving alpha, interpolation and outside-iris blocks. Minor boundary bleeding may occur.
+  - The characters' eye settings are independent. Default + eye injection, or **Restore Iris Only**, restores the selected character. Preview is approximate. Close the game before injecting or restoring.
+  - Keep **Saturation** near `1.0` for vivid colours — low saturation pulls any colour toward grey/brown.
 
 ### Teeth
 - Use the **Teeth** tab to preview Jason/Lucia's 3D teeth inside the mouth and adjust position, rotation, and scale so teeth align cleanly with your reshaped lips and jaw.
@@ -100,7 +103,7 @@ Click **Face Nodes (`N`)** for direct, non-destructive anatomical shaping on the
 
 1. **Close GTA VI completely** before injecting or restoring.
 2. Click **Inject to Game…** (top bar or **Project → Inject into GTA VI…**).
-3. Verify your GTA VI `Game` folder path, choose what to inject (Meshes & Rig, Head Textures, Eye Textures), and click **Inject**.
+3. Verify your GTA VI `Game` folder path, choose what to inject (Meshes & Rig, Head Textures, Eye Color), and click **Inject**.
 4. **Automatic Stock Backups**: Before touching any game byte, Jasonifier saves every original slice into `<Game>\Jasonifier_Backup\manifest.json`.
    - Jason and Lucia backups coexist cleanly inside the same backup folder, so you can mod both characters simultaneously.
    - Click **Project → Restore GTA VI backup…** anytime to restore every patched file bit-for-bit back to stock.

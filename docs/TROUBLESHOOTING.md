@@ -2,7 +2,7 @@
 
 ### `Jasonifier.cmd` says Python 3.10+ (64-bit) was not found
 - Install **Python 3.12 (64-bit)** from [python.org/downloads](https://www.python.org/downloads/) and check **"Add python.exe to PATH"**.
-- Re-run `Jasonifier.cmd` — it will automatically create `.venv` and install `numpy`, `scipy`, `pillow`, and `deflate`.
+- Re-run `Jasonifier.cmd` — it will automatically create `.venv` and install `numpy`, `scipy`, `pillow`, `deflate`, and `zopfli`.
 
 ### Missing `VCOMP140.DLL` or `raster.dll` / `bc_enc.dll` fails to load
 - Install the official **Microsoft Visual C++ 2015–2022 Redistributable (x64)**.

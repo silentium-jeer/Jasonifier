@@ -11,8 +11,10 @@ Interactive 3D head-wrapping, Sims-style facial sculpting, eye/teeth/texture edi
 - **Universal 3D Donor Importer**: Import `.glb`, `.gltf`, `.obj` (+ `.mtl`), `.stl`, `.ply` natively, plus `.fbx`, `.blend`, `.dae`, `.usd`, `.abc` automatically via Blender if installed. Works with textured or untextured meshes.
 - **66-Landmark Topological Wrap + Sculpting**: Non-rigid landmark fitting with automatic 3D neck-collar seam locking (`0.000 mm` seam drift), sculpt brushes (`Topo Fit`, `Conform`, `To Base`, `Smooth`, `Relax`, `Grab`, `Inflate`, `Deflate`, `Restore`), and a master `Geo Mask`.
 - **Sims-Style Face Nodes (`N`)**: 34 anatomical nodes with surface-geodesic falloff, direct 3D drag, local **Size / Puff** (`Shift+Drag`), and **Canthal Tilt / Angle** (`Ctrl+Drag`) with 1:1 eyeball tracking.
-- **Eyes, Teeth & Skin Materials**: Live eyeball alignment & recoloring (including GTA VI's procedural iris pigment mask), teeth positioning, multi-layer diffuse/normal compositing, and GLB/PNG export.
-- **Direct GTA VI Injection & Safe Backups**: Patches `packs.rpf` (head/eyes/eyecaps/teeth/piercings/facial rig/`head_delta`) and `data/ttdb/peds/*.ttpf` (BC1/BC5/BC7 textures) in-place with automatic immutable stock backups in `<Game>\Jasonifier_Backup`.
+- **Eyes, Teeth & Skin Materials**: Live eyeball alignment & recoloring (Jason's native authored HSV iris preset; Lucia's original baked diffuse RGB path), teeth positioning, multi-layer diffuse/normal compositing, and GLB/PNG export.
+- **Direct GTA VI Injection & Safe Backups**: Patches `packs.rpf` (head/eyes/eyecaps/teeth/piercings/facial rig/`head_delta`) `data.rpf` (Jason iris preset), and `data/ttdb/peds/*.ttpf` (BC1/BC5/BC7 textures) in-place with automatic immutable stock backups in `<Game>\Jasonifier_Backup`.
+
+> Eye-color update: Jason and Lucia use independent injection paths. Jason uses authored preset 116; Lucia uses iris-only diffuse RGB. Restore Iris Only restores the chosen character. The existing PDF manual predates this change; the updated Markdown guides below describe the current behavior.
 
 ## Documentation
 
@@ -27,7 +29,7 @@ Interactive 3D head-wrapping, Sims-style facial sculpting, eye/teeth/texture edi
 1. Download and extract **`Jasonifier-Windows-x64.zip`** from the [Releases](../../releases) page.
 2. Make sure **Python 3.10+ (64-bit)** is installed (if not, the launcher can install Python 3.12 via `winget`).
 3. Double-click **`Jasonifier.cmd`**:
-   - First run automatically creates a local `.venv` and installs `numpy`, `scipy`, `pillow`, and `deflate`.
+   - First run automatically creates a local `.venv` and installs `numpy`, `scipy`, `pillow`, `deflate`, and `zopfli`.
    - When prompted, select your GTA VI **`Game`** folder (the folder containing `packs.rpf`) to extract stock base assets locally.
 4. Click **Project → New from donor…**, pick **Jason** or **Lucia**, choose any 3D head model, and start shaping!
 5. Close GTA VI before clicking **Inject to Game…** or **Restore GTA VI backup…**.
@@ -47,7 +49,7 @@ This compiles `raster.cpp` -> `raster.dll` and `bc_enc.cpp` -> `bc_enc.dll` with
 - Windows 10/11 (x64)
 - Python 3.10+ (64-bit)
 - Visual C++ 2015–2022 Redistributable (x64)
-- Local GTA VI installation (`packs.rpf` + `data/ttdb/peds/*.ttpf`)
+- Local GTA VI installation (`packs.rpf` + `data.rpf` + `data/ttdb/peds/*.ttpf`)
 
 ## Disclaimer
 

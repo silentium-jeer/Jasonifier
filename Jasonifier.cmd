@@ -52,9 +52,9 @@ if errorlevel 1 (
 set "JASONIFIER_PYTHON=%VENV_PY%"
 
 :check_deps
-"%JASONIFIER_PYTHON%" -c "import numpy, scipy, PIL, deflate, tkinter" >nul 2>nul
+"%JASONIFIER_PYTHON%" -c "import numpy, scipy, PIL, deflate, zopfli.zlib, tkinter" >nul 2>nul
 if errorlevel 1 (
-    echo [Jasonifier] Installing required Python packages ^(numpy, scipy, pillow, deflate^)...
+    echo [Jasonifier] Installing required Python packages ^(numpy, scipy, pillow, deflate, zopfli^)...
     "%JASONIFIER_PYTHON%" -m pip install --upgrade pip --disable-pip-version-check
     "%JASONIFIER_PYTHON%" -m pip install -r "%APP_DIR%requirements.txt" --disable-pip-version-check
     if errorlevel 1 (

@@ -98,7 +98,10 @@ def load_eye_rgba(glb):
     return img_idx,arr
 
 
-def recolor_eye_texture(base_rgba, spec):
+def recolor_eye_texture(base_rgba, spec, character="jason"):
+    if character=="lucia":
+        from lucia_eyes import preview
+        return preview(base_rgba,spec)
     if not spec or not spec.get('enabled',False):
         return base_rgba
     out=base_rgba.copy()
@@ -128,48 +131,88 @@ def recolor_eye_texture(base_rgba, spec):
     return out
 
 
+# These are provisional display-space calibration anchors, not the shader equation.
+# The warm anchor is based on the reported successful dark-brown test.
+_MELANIN_RGB = np.array([145.0, 89.0, 51.0])
+_STROMA_RGB = np.array([95.0, 170.0, 255.0])
+_EYE_LUMA = np.array([0.299, 0.587, 0.114])
+
+
+def _iris_pigment_mix(target_rgb255):
+    """Approximate a target with two nonnegative pigments; exact RGB is not guaranteed."""
+    from scipy.optimize import nnls
+    t = np.clip(np.asarray(target_rgb255, np.float64), 0, 255)
+    basis = np.stack([_MELANIN_RGB, _STROMA_RGB], axis=1)
+    # Warm brown/amber targets use only warm pigment. Do not classify green
+    # merely by comparing blue and red, and do not add cool pigment to brown.
+    if t[0] > 0 and t[1] <= .74*t[0] and t[2] <= t[1]:
+        coeff = np.array([1., 0.])
+    elif t[2] >= t[1] >= t[0] and t[2] > 1.20*t[0]:
+        coeff = np.array([0., 1.])
+    else:
+        coeff, _ = nnls(basis, t)
+    # Match luminance as far as the two-channel gamut permits; scale together
+    # rather than clipping each coefficient independently and changing hue.
+    lum = float(_EYE_LUMA @ (basis @ coeff))
+    if lum <= 1e-8:
+        return 0., 0.
+    coeff *= float(_EYE_LUMA @ t) / lum
+    return tuple(float(v) for v in coeff)
+
+
 def recolor_eye_iris_mask(stock_rgba, spec):
-    """Recolor GTA VI's procedural iris pigment/fiber mask (peds_loose.ttpf res=154517).
-    Channels verified in-game:
-      R = warm/brown/amber melanin pigment
-      G = cool/blue-cyan stroma fibers (0 = zero blue tint)
-      B = bright inner cyan-white pupil rim
-      A = iris dome/opacity mask (always preserved 100% stock)
+    """Experimental packed iris recolor; preserve native mip alpha and pupil.
+
+    R/G/B channel roles are inferred from prior in-game experiments, not a
+    complete shader reverse engineering. Never treat alpha as transparency.
     """
     if not spec or not spec.get('enabled', False):
         return stock_rgba.copy()
-    stock = stock_rgba.astype(F32)
-    R, G, B, A = stock[:, :, 0], stock[:, :, 1], stock[:, :, 2], stock[:, :, 3]
+    stock = np.asarray(stock_rgba, dtype=np.uint8)
+    R, G, B, A = stock.astype(F32).transpose(2, 0, 1)
     h, w = R.shape
     yy, xx = np.mgrid[0:h, 0:w]
-    dist = np.hypot(xx - w * 0.5, yy - h * 0.5)
-    pupil = (dist < (w * 15.0 / 256.0)) & (R < 5.0) & (G < 5.0) & (B < 5.0)
-    iris = (A > 0.0) & (~pupil)
+    dist = np.hypot(xx - (w-1)*.5, yy - (h-1)*.5)
+    pupil = (dist < w * 15.0/256.0) & (R < 5) & (G < 5) & (B < 5)
+    iris = (A > 0) & ~pupil
+    target = np.asarray(spec.get('iris_rgb', [70,130,180]), F32)/255.
+    sat = float(np.clip(spec.get('saturation',1.),0.,2.5))
+    bright = float(np.clip(spec.get('brightness',1.),.3,2.2))
+    lum = float(_EYE_LUMA @ target)
+    t_adj = np.clip(lum + (target-lum)*sat, 0., 1.)
+    m, c = _iris_pigment_mix(t_adj*255.)
+    # Brightness changes pigment strength without changing their ratio.
+    m, c = m*bright, c*bright
+    scale = max(1.,m,c); m,c=m/scale,c/scale
 
-    target = np.asarray(spec.get('iris_rgb', [70, 130, 180]), F32) / 255.0
-    sat = float(np.clip(spec.get('saturation', 1.0), 0.0, 2.5))
-    bright = float(np.clip(spec.get('brightness', 1.0), 0.3, 2.2))
-    t_lum = float(0.299 * target[0] + 0.587 * target[1] + 0.114 * target[2])
-    t_adj = np.clip(t_lum + (target - t_lum) * sat, 0.0, 1.0)
-    tr, tg, tb = float(t_adj[0]), float(t_adj[1]), float(t_adj[2])
+    # Optional controlled experiments, deliberately not normal UI settings.
+    import os
+    probe = os.environ.get('JASONIFIER_EYE_PROBE', '').lower()
+    if probe == 'brown': m,c=109./255.,0.
+    elif probe == 'red': m,c=1.,0.
+    elif probe in ('green','cool'): m,c=0.,1.
+    elif probe == 'stock': return stock.copy()
+    elif probe not in ('','trace'):
+        raise ValueError('Unknown JASONIFIER_EYE_PROBE: '+probe)
 
-    warm_w = float(np.clip((tr * 1.35 + tg * 0.35 - tb * 0.55) / max(t_lum + 0.15, 0.25), 0.0, 1.8))
-    cool_w = float(np.clip((tb - 0.65 * tr) / max(tb + 0.25, 0.35), 0.0, 1.4))
-    green_boost = float(np.clip((tg - max(tr, tb)) * 1.4, 0.0, 0.7))
-    cool_w = float(np.clip(cool_w + green_boost, 0.0, 1.4))
-    rim_w = float(np.clip((tb - tr) * 1.8, 0.0, 1.2))
-    lum_gain = float(np.clip((t_lum / 0.22) ** 0.55 * bright, 0.45, 2.0))
+    def fibers(src):
+        v=src[iris]
+        mean=float(v.mean()) if v.size else 1.
+        return np.clip(v/max(mean,1.),.15,2.6)
 
-    out = stock.copy()
-    # Map radial iris fiber structure into warm (R) and cool (G) channels according to target color
-    out[iris, 0] = np.clip((G[iris] * 1.65 + R[iris] * 0.50) * warm_w * lum_gain, 0.0, 255.0)
-    out[iris, 1] = np.clip(G[iris] * cool_w * lum_gain, 0.0, 255.0)
-    out[iris, 2] = np.clip(B[iris] * rim_w * lum_gain, 0.0, 255.0)
-    # Keep pupil pitch black and prevent outer-border G=44 from bleeding blue into limbus mips
-    out[pupil, :3] = 0.0
-    if cool_w < 0.25:
-        out[A <= 0.0, 1] = 0.0
-    return np.rint(out).astype(np.uint8)
+    out=stock.copy()
+    # Clear all cool data for warm eyes, including RGB stored outside alpha.
+    # At cool settings retain scaled stock border values instead of stock tint.
+    out[:,:,0]=np.rint(R*m).clip(0,255).astype(np.uint8)
+    out[:,:,1]=np.rint(G*c).clip(0,255).astype(np.uint8)
+    out[:,:,2]=np.rint(B*min(c*.55,.7)).clip(0,255).astype(np.uint8)
+    if iris.any():
+        out[iris,0]=np.rint(m*255.*fibers(G*1.65+R*.50)).clip(0,255).astype(np.uint8)
+        out[iris,1]=np.rint(c*255.*fibers(G)).clip(0,255).astype(np.uint8)
+    out[pupil,:3]=stock[pupil,:3]
+    if c == 0:
+        out[:,:,1:3]=0
+    return out
 
 
 def compose(project,bake,live_layer_mask=None):
@@ -307,7 +350,7 @@ def write_assets(project,folder,color,normal):
     eye_col_spec=project.cfg.get('eye_color')
     if eye_col_spec and eye_col_spec.get('enabled',False):
         img_idx,orig_rgba=load_eye_rgba(eg)
-        eye_slots[img_idx]=recolor_eye_texture(orig_rgba,eye_col_spec)
+        eye_slots[img_idx]=recolor_eye_texture(orig_rgba,eye_col_spec,project.character)
     embed_images(g,slots);embed_images(eg,eye_slots)
     stem=project.path.stem
     g.save(folder/f'{stem}_Head.glb');eg.save(folder/f'{stem}_Eyes.glb')

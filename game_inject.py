@@ -2,7 +2,9 @@ import ctypes
 import hashlib
 import io
 import json
+import os
 import struct
+import sys
 import zlib
 from pathlib import Path
 
@@ -13,7 +15,10 @@ from scipy.spatial import cKDTree
 
 from mesh import GLB, ROOT, F32
 from wrap import skeleton
-from materials import load_eye_rgba, recolor_eye_texture, recolor_eye_iris_mask
+import eye_presets as ep
+import lucia_eyes as le
+
+EYE_SUPPORTED = {"jason", "lucia"}
 
 DEFAULT_GAME_DIR = Path('')
 BACKUP_FOLDER = 'Jasonifier_Backup'
@@ -97,6 +102,7 @@ TTPF_TARGETS = {
         hash64=0xc85ee3b916769181,
         fmt='bc1', bpb=8, swiz_kind=0, swiz_blk=12,
         mips=[(17215, 1024, 1024), (17214, 512, 512), (17213, 256, 256)],
+        tail_mip=(17212, [(128, 128, 12, 4096), (64, 64, 11, 2048), (32, 32, 9, 1536), (16, 16, 8, 1280), (8, 8, 8, 1024), (4, 4, 8, 768)]),
     ),
     'eye_diffuse': dict(
         rel='data/ttdb/peds/ttdb_peds_1_3.ttpf',
@@ -117,6 +123,7 @@ TTPF_TARGETS = {
         hash64=0x65cea2e4bac4151a,
         fmt='bc5', bpb=16, swiz_kind=1, swiz_blk=16,
         mips=[(8631, 1024, 1024), (8630, 512, 512), (8629, 256, 256)],
+        tail_mip=(8628, [(128, 128, 14, 32768), (64, 64, 12, 16384), (32, 32, 10, 8192), (16, 16, 8, 4096), (8, 8, 8, 2048), (4, 4, 8, 1536)]),
     ),
 }
 
@@ -144,6 +151,7 @@ LUCIA_TTPF_TARGETS = {
         hash64=0x8edb5664da38c47e,
         fmt='bc1', bpb=8, swiz_kind=0, swiz_blk=12,
         mips=[(12268, 1024, 1024), (12267, 512, 512), (12266, 256, 256)],
+        tail_mip=(12265, [(128, 128, 12, 4096), (64, 64, 11, 2048), (32, 32, 9, 1536), (16, 16, 8, 1280), (8, 8, 8, 1024), (4, 4, 8, 768)]),
     ),
     'eye_diffuse': dict(
         rel='data/ttdb/peds/ttdb_peds_0_3.ttpf',
@@ -164,6 +172,7 @@ LUCIA_TTPF_TARGETS = {
         hash64=0x953715153d75447c,
         fmt='bc5', bpb=16, swiz_kind=1, swiz_blk=16,
         mips=[(13230, 1024, 1024), (13229, 512, 512), (13228, 256, 256)],
+        tail_mip=(13227, [(128, 128, 14, 32768), (64, 64, 12, 16384), (32, 32, 10, 8192), (16, 16, 8, 4096), (8, 8, 8, 2048), (4, 4, 8, 1536)]),
     ),
 }
 
@@ -175,7 +184,7 @@ CHARACTER_PROFILES = {
         packs_entries=PACKS_ENTRIES,
         ttpf_targets=TTPF_TARGETS,
         head_tex_desc='ttdb_peds_1_3 & 2_3.ttpf',
-        eye_tex_desc='ttdb_peds_1_3 & peds_loose.ttpf',
+        eye_tex_desc='data.rpf (authored preset)',
         mesh_desc='Head, Eyes, Eyecaps, Piercings, Teeth & Facial Rig (packs.rpf)',
     ),
     'lucia': dict(
@@ -185,7 +194,7 @@ CHARACTER_PROFILES = {
         packs_entries=LUCIA_PACKS_ENTRIES,
         ttpf_targets=LUCIA_TTPF_TARGETS,
         head_tex_desc='ttdb_peds_2_3 & 0_3.ttpf',
-        eye_tex_desc='ttdb_peds_0_3 & peds_loose.ttpf',
+        eye_tex_desc='ttdb_peds_0_3.ttpf (diffuse)',
         mesh_desc='Head, Eyes, Eyecaps, Teeth & Facial Rig (packs.rpf)',
     ),
 }
@@ -670,7 +679,7 @@ def backup_dir(game_dir):
 
 
 def has_backup(game_dir):
-    return (backup_dir(game_dir) / 'manifest.json').is_file()
+    return (backup_dir(game_dir) / 'manifest.json').is_file() or (backup_dir(game_dir) / ep.BACKUP_NAME).is_file()
 
 
 def _read_ttpf_chunk_info(f, chunk_idx):
@@ -679,7 +688,7 @@ def _read_ttpf_chunk_info(f, chunk_idx):
     foff = (lo & 0x00FFFFFF) << 8
     fnxt = (lo_n & 0x00FFFFFF) << 8
     slot = fnxt - foff
-    pad = (hi >> 20) & 0xFF
+    pad = (hi >> 20) & 0xFFF
     return foff, slot, pad, lo, hi
 
 
@@ -742,24 +751,155 @@ def _resize_clean(img, w, h):
 
 
 def restore_backup(game_dir):
-    """Restore all patched slices in packs.rpf and .ttpf bit-for-bit from Jasonifier_Backup."""
+    """Restore tracked game slices and the original authored eye preset."""
+    ep.require_game_closed()
     g = validate_game_dir(game_dir)
-    bdir = backup_dir(g)
-    mpath = bdir / 'manifest.json'
-    if not mpath.is_file():
+    bdir = backup_dir(g); mpath = bdir / 'manifest.json'
+    manifest = json.loads(mpath.read_text('utf-8')) if mpath.is_file() else {'slices': []}
+    if not mpath.is_file() and not (bdir / ep.BACKUP_NAME).is_file():
         raise FileNotFoundError(f'No Jasonifier backup found in {bdir}')
-    manifest = json.loads(mpath.read_text('utf-8'))
-    restored = 0
-    for s in manifest['slices']:
-        raw = (bdir / s['file']).read_bytes()
-        if hashlib.sha256(raw).hexdigest() != s['sha256']:
-            raise RuntimeError(f"Backup integrity check failed for {s['file']}")
-        target = g / s['rel']
-        with target.open('r+b') as f:
-            f.seek(s['off'])
-            f.write(raw)
-        restored += 1
-    return restored
+    patches=[]; eye_seen=False
+    for item in manifest['slices']:
+        raw=(bdir/item['file']).read_bytes()
+        if len(raw)!=item['length'] or hashlib.sha256(raw).hexdigest()!=item['sha256']:
+            raise RuntimeError(f"Backup integrity check failed for {item['file']}")
+        if item['rel']=='data.rpf':
+            if item['off']!=ep.BLOCK_OFFSET or len(raw)!=ep.SIZE or item['sha256']!=ep.STOCK_SHA:
+                raise RuntimeError('Unknown data.rpf backup slice; refusing to restore')
+            live, stock, _ = ep.read_state(g)
+            if raw!=stock: raise RuntimeError('Eye preset backup mismatch')
+            eye_seen=True
+        patches.append((item['rel'],item['off'],raw))
+    if not eye_seen and (bdir/ep.BACKUP_NAME).is_file():
+        live,stock,_=ep.read_state(g)
+        if live!=stock: patches.append(('data.rpf',ep.BLOCK_OFFSET,stock))
+    _commit_eye_patches(g,patches)
+    return len(patches)
+
+
+def _eye_stock_bytes(game_dir, manifest, rel, off, length):
+    """Require an intact backup for the eye path; never silently use live bytes."""
+    for entry in manifest['slices']:
+        if (entry['rel'],entry['off'],entry['length']) == (rel,off,length):
+            raw=(backup_dir(game_dir)/entry['file']).read_bytes()
+            if len(raw)!=length or hashlib.sha256(raw).hexdigest()!=entry['sha256']:
+                raise RuntimeError('Eye backup integrity failure: '+entry['file'])
+            return raw
+    raise RuntimeError(f'Missing eye backup for {rel} at {off:#x}')
+
+
+def _eye_unpack_slot(header, data):
+    lo,hi=struct.unpack('<II',header)
+    pad=(hi>>20)&0xfff
+    if pad>=len(data): raise RuntimeError('Invalid RDS5 eye padding')
+    stream=data[:len(data)-pad]
+    obj=zlib.decompressobj()
+    raw=obj.decompress(stream)+obj.flush()
+    if not obj.eof or obj.unused_data or obj.unconsumed_tail:
+        raise RuntimeError('Invalid eye zlib stream / 12-bit pad. Check stock backup.')
+    return raw
+
+
+def _eye_pack_slot(raw, slot, lo, hi, comp=None):
+    if comp is None: comp=deflate.zlib_compress(raw,12)
+    if len(comp)>slot: raise RuntimeError('Eye texture does not fit RDS5 slot')
+    comp=_pad_zlib_to_slot(comp,slot)
+    pad=slot-len(comp)
+    if not 0<=pad<=4095: raise RuntimeError('RDS5 eye pad out of range')
+    hdr=struct.pack('<II',lo,(hi&0x000fffff)|(pad<<20))
+    data=comp+bytes(pad)
+    if _eye_unpack_slot(hdr,data)!=raw: raise RuntimeError('Eye slot byte verification failed')
+    return hdr,data
+
+
+# Stock fingerprints from the verified original eye capture. Only used to
+# migrate old Jasonifier eye texture edits; Jason colour injection is PSO-only.
+_LEGACY_EYE_STOCK = [('data/ttdb/peds/ttdb_peds_1_3.ttpf', 3044, 70912, '107a0720fd480002', 'b38055a3d6caa1973c1988cd4767b89331204306420a38af111be79509a76203', '9bd3387377e413b885b346ecb710369094e2ce68725d035cf2eee0275f4622c1'), ('data/ttdb/peds/ttdb_peds_1_3.ttpf', 3043, 20736, 'bf790720f948f010', 'a20c57d5879d9cd6bfab99754d453a5029215f6f271ff595cb091b9d97ef6da1', '51f08c114a97f521f66c524ce7c2fe832229b573f1419f05bb6092b009506bd7'), ('data/ttdb/peds/ttdb_peds_1_3.ttpf', 3042, 6144, 'a7790720f848a002', 'd2b3ffac135894a0f35316d486f7ad17b8c8ca6541758dcc8ef37c25a76254eb', '674c8be1cfb6a2be9496e0677ceacd252698c451d0d5d9c0e388fd9187bbaf76'), ('data/ttdb/peds/ttdb_peds_1_3.ttpf', 3041, 3072, '9b7907a0f748000b', '285ef982ea245f851df5d7d1f2fb939e4b7fd3c4d6c01733d7eac000ef01df8d', '8b8210e398e0cae165824c50f2e37ecd5b590ac05b757ab3dbd45d9cc5626483'), ('data/ttdb/peds/peds_loose.ttpf', 7463, 11008, '45ad04203b39803e', 'a814d8f456a77a5235a760089ba2c8bea52eaeeac837a9e79fef9557305e5289', 'fd89a8793482ee291bb0732ae9737eb417d94b826c8d52ae2bdc8a713341741f'), ('data/ttdb/peds/peds_loose.ttpf', 7462, 4096, '35ad04a03939e00b', '75d3d76b4f18bae24607365d373d71c9d7d3577f811a97d097bc2fbe9d95ff2a', '1268a59d2609da7d74291abaf4a77e8a9a0d08c551b608e18f96b9e1c15e92e1')]
+
+
+def _legacy_eye_restore_patches(g, manifest):
+    patches = []
+    for rel, ci, expected_slot, header_hex, slot_sha, raw_sha in _LEGACY_EYE_STOCK:
+        hoff = 0x18 + ci * 8
+        with (g / rel).open('rb') as f:
+            off, slot, _, _, _ = _read_ttpf_chunk_info(f, ci)
+            f.seek(hoff); h = f.read(8)
+            f.seek(off); data = f.read(slot)
+        stock_h = bytes.fromhex(header_hex)
+        if slot != expected_slot or h[:4] != stock_h[:4] or len(data)!=slot:
+            raise RuntimeError(f'Legacy eye texture {ci}: unexpected archive layout; no writes made')
+        if h == stock_h and hashlib.sha256(data).hexdigest()==slot_sha:
+            continue
+        # Accept equivalent unmodified content even if it was recompressed.
+        try:
+            if hashlib.sha256(_eye_unpack_slot(h,data)).hexdigest()==raw_sha:
+                continue
+        except Exception:
+            pass
+        bh = _eye_stock_bytes(g,manifest,rel,hoff,8)
+        bd = _eye_stock_bytes(g,manifest,rel,off,slot)
+        if bh != stock_h or hashlib.sha256(bd).hexdigest()!=slot_sha:
+            raise RuntimeError(f'Legacy eye texture {ci}: backup does not match verified stock; no writes made')
+        if h!=bh: patches.append((rel,hoff,bh))
+        if data!=bd: patches.append((rel,off,bd))
+    return patches
+
+
+def restore_eye_color(game_dir, character="jason"):
+    """Restore only the selected character’s iris, retaining geometry/head edits."""
+    g = Path(game_dir)
+    if character=='lucia':
+        ep.require_game_closed()
+        mp=backup_dir(g)/'manifest.json'
+        manifest=json.loads(mp.read_text('utf-8')) if mp.is_file() else {'slices':[]}
+        patches,slices,expected,_=le.prepare(g,manifest,{'enabled':False},sys.modules[__name__],lambda msg:None)
+        if slices and patches:raise RuntimeError('Incomplete Lucia eye backup')
+        le.verify_before(g,expected)
+        _commit_eye_patches(g,patches)
+        return len(patches)
+    if character!='jason':raise ValueError('Unknown character')
+    live, stock, new = ep.prepare(g,'jason',{'enabled':False})
+    if live == stock: return 0
+    _commit_eye_patches(g,[('data.rpf',ep.BLOCK_OFFSET,stock)])
+    ep.read_state(g)
+    return 1
+
+
+def _commit_eye_patches(game_dir, patches):
+    """Rollback to pre-injection eye bytes on write/read-back failure."""
+    previous=[]
+    for rel,off,new in patches:
+        with (game_dir/rel).open('rb') as f:
+            f.seek(off);old=f.read(len(new))
+        if len(old)!=len(new): raise IOError('Short eye archive read before write')
+        previous.append((rel,off,old))
+    try:
+        for rel,off,new in patches:
+            with (game_dir/rel).open('r+b') as f:
+                f.seek(off)
+                if f.write(new)!=len(new): raise IOError('Short archive write')
+                f.flush();os.fsync(f.fileno())
+        for rel,off,new in patches:
+            with (game_dir/rel).open('rb') as f:
+                f.seek(off)
+                if f.read(len(new))!=new: raise IOError(f'Eye write verification failed at {rel}:{off:#x}')
+    except BaseException:
+        for rel,off,old in previous:
+            with (game_dir/rel).open('r+b') as f:
+                f.seek(off);f.write(old);f.flush();os.fsync(f.fileno())
+        for rel,off,old in previous:
+            with (game_dir/rel).open('rb') as f:
+                f.seek(off)
+                if f.read(len(old))!=old: raise RuntimeError('Archive rollback verification failed; do not launch the game')
+        raise
+
+
+def _save_eye_report(report, log):
+    try:
+        out=ROOT/'eye_debug';out.mkdir(exist_ok=True)
+        (out/'last_injection.json').write_text(json.dumps(report,indent=2),'utf-8')
+    except OSError as exc:
+        log(f'Could not save eye diagnostics: {exc}')
 
 
 def inject_project(project, game_dir, color_rgb, normal_rgb,
@@ -774,6 +914,7 @@ def inject_project(project, game_dir, color_rgb, normal_rgb,
     s0_offset = profile['s0_gltf_offset']
     char_label = profile['label']
 
+    ep.require_game_closed()
     g = validate_game_dir(game_dir, character=char)
     if log is None:
         log = lambda msg: None
@@ -787,8 +928,6 @@ def inject_project(project, game_dir, color_rgb, normal_rgb,
     tex_keys = []
     if inject_head_tex:
         tex_keys += ['head_diffuse', 'head_normal']
-    if inject_eye_tex:
-        tex_keys += ['eye_diffuse', 'eye_iris_mask']
     for tkey in tex_keys:
         spec = ttpf_targets[tkey]
         tpath = g / spec['rel']
@@ -811,29 +950,45 @@ def inject_project(project, game_dir, color_rgb, normal_rgb,
                 slices.append((spec['rel'], 0x18 + ci * 8, 8, f'{b_pref}{tkey}_tail_hdr'))
                 slices.append((spec['rel'], foff, slot, f'{b_pref}{tkey}_tail_data'))
 
-    # Always back up ALL possible slices for this character so Restore is always complete
-    all_slices = []
-    for key, spec in packs_entries.items():
-        if 's0_off' in spec:
-            all_slices.append(('packs.rpf', spec['s0_off'], spec['s0_csize'], f'{b_pref}packs_{key}_s0'))
-        all_slices.append(('packs.rpf', spec['s1_off'], spec['s1_csize'], f'{b_pref}packs_{key}'))
-    for tkey, spec in ttpf_targets.items():
-        tpath = g / spec['rel']
-        with tpath.open('rb') as f:
-            for mi, (ci, w, h) in enumerate(spec['mips']):
-                foff, slot, _, _, _ = _read_ttpf_chunk_info(f, ci)
-                all_slices.append((spec['rel'], 0x18 + ci * 8, 8, f'{b_pref}{tkey}_m{mi}_hdr'))
-                all_slices.append((spec['rel'], foff, slot, f'{b_pref}{tkey}_m{mi}_data'))
-            if 'tail_mip' in spec:
-                ci, _ = spec['tail_mip']
-                foff, slot, _, _, _ = _read_ttpf_chunk_info(f, ci)
-                all_slices.append((spec['rel'], 0x18 + ci * 8, 8, f'{b_pref}{tkey}_tail_hdr'))
-                all_slices.append((spec['rel'], foff, slot, f'{b_pref}{tkey}_tail_data'))
-
+    # Prepare all eye writes before any mesh/head writes; no live recoloring.
+    eye_patches=[]; eye_report=None; legacy_count=0; eye_slices=[]; eye_expected=[]
+    if inject_eye_tex:
+        cfg=project.cfg.get('eye_color') or {}
+        eye_report={'character':char,'settings':cfg,'method':'authored_hsv_pso' if char=='jason' else 'lucia_diffuse_bc7','status':'preflight'}
+        try:
+            mp=backup_dir(g)/'manifest.json'
+            existing=json.loads(mp.read_text('utf-8')) if mp.is_file() else {'version':1,'slices':[]}
+            if char=='jason':
+                log('Preparing authored iris preset in data.rpf…')
+                live,stock,new=ep.prepare(g,char,cfg)
+                legacy=_legacy_eye_restore_patches(g,existing)
+                legacy_count=len(legacy)
+                eye_patches.extend(legacy)
+                if live!=new: eye_patches.append(('data.rpf',ep.BLOCK_OFFSET,new))
+                eye_report.update(preset=116,legacy_slices=legacy_count,before_sha256=ep.sha(live),after_sha256=ep.sha(new))
+            elif char=='lucia':
+                log('Preparing Lucia iris-only BC7 diffuse edits…')
+                eye_patches,eye_slices,eye_expected,mips=le.prepare(g,existing,cfg,sys.modules[__name__],log)
+                eye_report.update(chunks=mips)
+            else:raise ValueError('Unknown eye injection character')
+            eye_report.update(status='prepared_not_written')
+        except Exception as exc:
+            eye_report.update(status='preflight_failed',error=str(exc));raise
+        finally:
+            _save_eye_report(eye_report,log)
+    # Keep stock mesh/texture backups independent of the new eye library.
+    all_slices=[]
+    if inject_meshes:
+        for key,spec in packs_entries.items():
+            if 's0_off' in spec:
+                all_slices.append(('packs.rpf',spec['s0_off'],spec['s0_csize'],f'{b_pref}packs_{key}_s0'))
+            all_slices.append(('packs.rpf',spec['s1_off'],spec['s1_csize'],f'{b_pref}packs_{key}'))
+    all_slices.extend(s for s in slices if s[0]!='packs.rpf')
     log(f'Checking / creating stock backup in Jasonifier_Backup ({char_label})…')
-    manifest = _ensure_backup(g, all_slices)
-
-    summary = []
+    if inject_eye_tex and char=='lucia': le.verify_before(g,eye_expected)
+    manifest=_ensure_backup(g,all_slices+eye_slices)
+    if inject_eye_tex and char=='jason': ep.register_backup(g,manifest,stock)
+    summary=[]
 
     # 2. Patch Head, Eyes, Eyecaps, Teeth & 43-bone Facial Rig in packs.rpf
     if inject_meshes:
@@ -976,23 +1131,8 @@ def inject_project(project, game_dir, color_rgb, normal_rgb,
     if inject_head_tex:
         tex_images['head_diffuse'] = Image.fromarray(np.ascontiguousarray(color_rgb, np.uint8), mode='RGB')
         tex_images['head_normal'] = Image.fromarray(np.ascontiguousarray(normal_rgb, np.uint8), mode='RGB')
-    if inject_eye_tex:
-        eg = GLB(project.resolve('eyes'))
-        _, eye_base_rgba = load_eye_rgba(eg)
-        eye_rgba = recolor_eye_texture(eye_base_rgba, project.cfg.get('eye_color'))
-        eye_img = Image.fromarray(np.ascontiguousarray(eye_rgba, np.uint8), mode='RGBA')
-        tex_images['eye_diffuse'] = eye_img
-        # Recolor procedural iris pigment/fiber mask (res=154517 in peds_loose.ttpf) from genuine stock
-        mspec = ttpf_targets['eye_iris_mask']
-        mfoff, mslot, _, _, _, _, mw, mh = ttpf_infos[('eye_iris_mask', 0)]
-        stock_m0_comp = _read_stock_slice(g, manifest, mspec['rel'], mfoff, mslot)
-        stock_m0_sw = zlib.decompress(stock_m0_comp)
-        stock_m0_lin = unswizzle_gfx10(stock_m0_sw, mw // 4, mh // 4, mspec['bpb'], mspec['swiz_kind'], mspec['swiz_blk'])
-        stock_iris_rgba = _decode_bc7_rgba(stock_m0_lin, mw, mh, dxgi=98)
-        recolored_iris = recolor_eye_iris_mask(stock_iris_rgba, project.cfg.get('eye_color'))
-        tex_images['eye_iris_mask'] = Image.fromarray(np.ascontiguousarray(recolored_iris, np.uint8), mode='RGBA')
-
-    for tkey in tex_keys:
+    # Eye resources have already been prepared separately using their native mips.
+    for tkey in (k for k in tex_keys if not k.startswith('eye_')):
         spec = ttpf_targets[tkey]
         tpath = g / spec['rel']
         base_img = tex_images[tkey]
@@ -1019,11 +1159,15 @@ def inject_project(project, game_dir, color_rgb, normal_rgb,
                 foff, slot, orig_pad, lo, hi, ci, tail_levels = ttpf_infos[(tkey, 'tail')]
                 orig_tail_raw = _read_stock_slice(g, manifest, spec['rel'], foff, slot)
                 orig_dec = bytearray(zlib.decompress(orig_tail_raw))
-                for flat_thr in (0, 4, 8, 14, 22, 34, 48, 64):
+                for flat_thr, blur_r in ((0, 0.0), (4, 0.0), (8, 0.0), (14, 0.0), (22, 0.0), (34, 0.4), (48, 0.8), (64, 1.2)):
                     buf_try = bytearray(orig_dec)
                     for tw, th, tblk, toff in tail_levels:
                         im_t = _resize_clean(base_img, tw, th)
+                        if blur_r > 0.0:
+                            im_t = im_t.filter(ImageFilter.GaussianBlur(radius=blur_r))
                         arr_t = np.array(im_t, np.uint8, copy=True)
+                        if spec['fmt'] == 'bc7' and blur_r > 0.0 and arr_t.shape[2] == 4:
+                            arr_t[:, :, 3] = np.asarray(_resize_clean(base_img, tw, th), np.uint8)[:, :, 3]
                         bc = encode_bc(arr_t, spec['fmt'], flat_thr=flat_thr)
                         if tblk >= 8:
                             sw = swizzle_gfx10(bc, max(1, tw // 4), max(1, th // 4), spec['bpb'], spec['swiz_kind'], tblk)
@@ -1050,5 +1194,24 @@ def inject_project(project, game_dir, color_rgb, normal_rgb,
                 f.write(padded)
             summary.append(f"{tkey} ({spec['fmt'].upper()}): {len(spec['mips']) + (1 if (tkey, 'tail') in ttpf_infos else 0)} mips patched")
 
+    if inject_eye_tex:
+        try:
+            ep.require_game_closed()
+            if char=='jason':
+                if ep.read_state(g)[0]!=live:
+                    raise RuntimeError('Eye preset changed during injection; refusing to overwrite')
+            else:le.verify_before(g,eye_expected)
+            if eye_patches: _commit_eye_patches(g,eye_patches)
+            if char=='jason':
+                if ep.read_state(g)[0]!=new: raise RuntimeError('Eye preset readback mismatch')
+                summary.append('Jason iris preset 116: '+('custom HSV applied' if cfg.get('enabled',False) else 'stock restored')+' (data.rpf verified)')
+                if legacy_count: summary.append(f'Legacy eye textures restored from verified stock ({legacy_count} slices)')
+            else:
+                summary.append('Lucia iris diffuse: '+('custom RGB applied' if cfg.get('enabled',False) else 'stock restored')+' (4 chunks / 8 mips verified)')
+            eye_report['status']='written_and_verified'
+        except Exception as exc:
+            eye_report.update(status='write_failed',error=str(exc));raise
+        finally:
+            _save_eye_report(eye_report,log)
     log('Injection complete!')
     return summary
